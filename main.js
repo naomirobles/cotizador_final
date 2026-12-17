@@ -26,6 +26,7 @@ if (!hasSingleInstanceLock) {
 // Base de datos persistente (fuera de la carpeta de la versión instalada)
 const { resolveDatabasePath } = require('./src/main/database/db-location');
 const { runMigrations } = require('./src/main/database/schema');
+const { createFileLogger } = require('./src/main/utils/logger');
 
 // SQLITE 
 const sqlite3 = require('sqlite3').verbose();
@@ -106,37 +107,58 @@ function openDatabase(dbPath) {
 }
 
 // =============== ACTUALIZACIONES AUTOMÁTICAS ===============
-function setupAutoUpdates() {
+// La app instalada consulta update.electronjs.org, que lee los Releases
+// PUBLICADOS (no borradores) de GitHub. Ver PUBLICAR.md.
+function setupAutoUpdates(logger) {
   // Solo en la app instalada de Windows/macOS (no en desarrollo)
   if (!app.isPackaged || process.platform === 'linux') return;
-  try {
-    const { updateElectronApp, UpdateSourceType } = require('update-electron-app');
-    updateElectronApp({
-      updateSource: {
-        type: UpdateSourceType.ElectronPublicUpdateService,
-        repo: 'naomirobles/cotizador_final'
-      },
-      updateInterval: '1 hour',
-      notifyUser: true
-    });
-  } catch (error) {
-    console.warn('No se pudo iniciar el actualizador:', error.message);
-  }
+
+  // Justo después de instalar (--squirrel-firstrun) el instalador sigue
+  // ocupando Update.exe; buscar actualizaciones en ese momento falla.
+  const isFirstRun = process.argv.includes('--squirrel-firstrun');
+  const delay = isFirstRun ? 2 * 60 * 1000 : 10 * 1000;
+
+  setTimeout(() => {
+    try {
+      const { updateElectronApp, UpdateSourceType, makeUserNotifier } = require('update-electron-app');
+      updateElectronApp({
+        updateSource: {
+          type: UpdateSourceType.ElectronPublicUpdateService,
+          repo: 'naomirobles/cotizador_final'
+        },
+        updateInterval: '1 hour',
+        logger,
+        notifyUser: true,
+        onNotifyUser: makeUserNotifier({
+          title: 'Actualización lista',
+          detail: 'Se descargó una nueva versión del Cotizador. Reinicie la aplicación para aplicarla.',
+          restartButtonText: 'Reiniciar ahora',
+          laterButtonText: 'Más tarde'
+        })
+      });
+      logger.info(`Actualizador iniciado (versión actual ${app.getVersion()})`);
+    } catch (error) {
+      logger.error('No se pudo iniciar el actualizador:', error);
+    }
+  }, delay);
 }
 
 app.whenReady().then(async () => {
   if (isSquirrelEvent || !hasSingleInstanceLock) return;
 
+  const logger = createFileLogger(app);
+  logger.info(`Cotizador ${app.getVersion()} iniciado`, process.argv.slice(1).join(' '));
+
   // ============ BASE DE DATOS ============
   // Se ubica en userData; si existe una BD de una versión anterior se COPIA
   // (el original no se borra) y se guarda un respaldo al cambiar de versión.
   try {
-    const dbPath = resolveDatabasePath(app);
-    console.log('Base de datos:', dbPath);
+    const dbPath = await resolveDatabasePath(app, sqlite3);
+    logger.info('Base de datos:', dbPath);
     db = await openDatabase(dbPath);
     await runMigrations(db);
   } catch (error) {
-    console.error('Error al inicializar la base de datos:', error);
+    logger.error('Error al inicializar la base de datos:', error);
     dialog.showErrorBox(
       'Error de base de datos',
       `No se pudo abrir la base de datos. Sus datos no fueron modificados.\n\n${error.message}`
@@ -187,7 +209,7 @@ app.whenReady().then(async () => {
   createWindow();
 
   // Buscar actualizaciones remotas
-  setupAutoUpdates();
+  setupAutoUpdates(logger);
 });
 
 app.on('will-quit', () => {
@@ -411,7 +433,7 @@ ipcMain.handle('obtener-cotizacion-completa', async (event, id_cotizacion) => {
                     subtotal: subtotal.toFixed(2),
                     iva: iva.toFixed(2),
                     total: total.toFixed(2),
-                    totalEnLetras: numeroALetras(total)
+                    totalEnLetras: formatters.numeroALetras(total)
                 };
                 
                 resolve(datosCompletos);
@@ -530,36 +552,6 @@ ipcMain.handle('open-pdf-folder', async () => {
 ipcMain.handle('save-pdf-permanent', async (event, tempFilePath, customName) => {
   return await pdfService.guardarPDFPermanente(tempFilePath, customName);
 });
-
-// =============== FUNCIONES DE LIMPIEZA TEMPORAL ===============
-
-// Función opcional para limpiar archivos temporales antiguos al inicio
-const limpiarArchivosTemporales = () => {
-    const tempDir = path.join(__dirname, 'temp_pdfs');
-    
-    if (fs.existsSync(tempDir)) {
-        try {
-            const files = fs.readdirSync(tempDir);
-            const now = Date.now();
-            const maxAge = 24 * 60 * 60 * 1000; // 24 horas en millisegundos
-            
-            files.forEach(file => {
-                const filePath = path.join(tempDir, file);
-                const stats = fs.statSync(filePath);
-                
-                if (now - stats.mtime.getTime() > maxAge) {
-                    fs.unlinkSync(filePath);
-                    console.log('Archivo temporal antiguo eliminado:', file);
-                }
-            });
-        } catch (error) {
-            console.warn('Error al limpiar archivos temporales:', error.message);
-        }
-    }
-};
-
-// Llamar la función de limpieza al iniciar la aplicación
-limpiarArchivosTemporales();
 
 // IPC handler para seleccionar archivo Excel y devolver { name, base64 }
 // =============== IPC HANDLERS PARA EXCEL (REFACTORIZADOS) ===============

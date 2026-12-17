@@ -15,8 +15,8 @@ eliminarCotizacion: (id) => ipcRenderer.invoke('eliminar-cotizacion', id),
  debugCotizacion: (id_cotizacion) => ipcRenderer.invoke('debug-cotizacion', id_cotizacion),
 
   // Productos
-  agregarProducto: (id_cotizacion, nombre_producto, precio_unitario, concepto, unidades, imagen) =>
-  ipcRenderer.invoke('agregar-producto', id_cotizacion, nombre_producto, precio_unitario, concepto, unidades, imagen),
+  agregarProducto: (id_cotizacion, nombre_producto, precio_unitario, concepto, unidades, imagen, orden) =>
+  ipcRenderer.invoke('agregar-producto', id_cotizacion, nombre_producto, precio_unitario, concepto, unidades, imagen, orden),
   obtenerProductos: (id_cotizacion) => ipcRenderer.invoke('obtener-productos', id_cotizacion),
   eliminarProductosCotizacion: (id_cotizacion) => ipcRenderer.invoke('eliminar-productos-cotizacion', id_cotizacion),
 

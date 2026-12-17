@@ -1,11 +1,11 @@
 /**
  * SERVICIO DE GENERACIÓN DE PDF
- * Maneja toda la lógica de creación de PDFs con Puppeteer
+ * Maneja toda la lógica de creación de PDFs (motor de impresión de Electron)
  */
 
 const fs = require('fs');
 const path = require('path');
-const { shell } = require('electron');
+const { shell, BrowserWindow } = require('electron');
 
 class PDFService {
   constructor(db, fileManager, pdfGenerator, formatters, imageHelpers) {
@@ -128,63 +128,62 @@ class PDFService {
   }
 
   /**
-   * Genera un PDF para una cotización usando Puppeteer
+   * Genera un PDF para una cotización con el motor de impresión de Electron
+   * (webContents.printToPDF). Es el mismo Chromium que usaba Puppeteer, así que
+   * el PDF sale igual, pero no hace falta incluir un navegador aparte.
    * @param {number} id_cotizacion - ID de la cotización
    * @param {Object} app - Instancia de Electron app
    * @param {string} assetsDir - Directorio de assets
    * @returns {Promise<Object>} Información del PDF generado
    */
   async generarPDF(id_cotizacion, app, assetsDir) {
-    const puppeteer = require('puppeteer-core');
-    let browser = null;
-    
+    let win = null;
+    let htmlPath = null;
+
     try {
       console.log('Iniciando generación de PDF para cotización:', id_cotizacion);
 
       // 1. Obtener datos completos
       const datos = await this.obtenerDatosCotizacion(id_cotizacion);
+      if (!datos.cotizacion) {
+        throw new Error(`No existe la cotización ${id_cotizacion}`);
+      }
 
       // 2. Generar HTML
       const htmlContent = this.generarHTML(datos, assetsDir);
-      
-      // 3. Obtener ruta de Chromium
-      const executablePath = app.isPackaged 
-        ? this.pdfGenerator.getChromiumPathPackaged(process.resourcesPath)
-        : this.pdfGenerator.getChromiumPathDevelopment();
-      
-      // 4. Iniciar Puppeteer
-      browser = await puppeteer.launch({
-        executablePath: executablePath,
-        headless: true,
-        args: this.pdfGenerator.BROWSER_ARGS
-      });
-      
-      const page = await browser.newPage();
-      
-      await page.setContent(htmlContent, {
-        waitUntil: 'networkidle0'
-      });
 
-      // 5. Cargar imágenes de header/footer
+      // 3. Cargar imágenes de header/footer y opciones del PDF
       const { headerBase64, footerBase64 } = this.cargarImagenesHeaderFooter(assetsDir);
-      
-      // 6. Obtener opciones de PDF
       const pdfOptions = this.pdfGenerator.obtenerOpcionesPDF(headerBase64, footerBase64);
 
-      // 7. Generar buffer del PDF
-      const pdfBuffer = await page.pdf(pdfOptions);
-
-      // 8. Guardar archivo temporal
+      // 4. Ruta del PDF; el HTML se escribe junto a él (las imágenes en base64
+      //    pueden pasar del límite de tamaño de una URL data:)
       const fileName = `cotizacion_${datos.cotizacion.empresa}`;
       const filePath = this.fileManager.generateTempPdfPath(fileName);
-      
+      htmlPath = filePath.replace(/\.pdf$/i, '') + '.html';
+      fs.writeFileSync(htmlPath, htmlContent, 'utf8');
+
+      // 5. Renderizar en una ventana oculta (sin JavaScript ni acceso a Node)
+      win = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          javascript: false,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true
+        }
+      });
+      await win.loadFile(htmlPath);
+
+      // 6. Generar y guardar el PDF
+      const pdfBuffer = await win.webContents.printToPDF(pdfOptions);
       fs.writeFileSync(filePath, pdfBuffer);
 
-      console.log('✓ PDF generado con módulo pdf-generator:', filePath);
+      console.log('✓ PDF generado:', filePath);
 
-      return { 
-        success: true, 
-        filePath, 
+      return {
+        success: true,
+        filePath,
         fileName: path.basename(filePath),
         datos: datos.cotizacion
       };
@@ -193,8 +192,11 @@ class PDFService {
       console.error('Error al generar PDF:', error);
       throw error;
     } finally {
-      if (browser) {
-        await browser.close();
+      if (win && !win.isDestroyed()) {
+        win.destroy();
+      }
+      if (htmlPath) {
+        fs.rm(htmlPath, { force: true }, () => {});
       }
     }
   }

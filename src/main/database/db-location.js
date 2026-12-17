@@ -9,8 +9,8 @@
  *
  * Solución:
  *  - La BD vive ahora en app.getPath('userData'), que NO se toca al actualizar.
- *  - Si ahí no existe, se busca la BD antigua y se COPIA (nunca se mueve ni se
- *    borra el original, que queda como respaldo).
+ *  - Si ahí no hay datos, se busca la BD antigua con cotizaciones y se COPIA
+ *    (nunca se mueve ni se borra el original, que queda como respaldo).
  *  - Antes de abrir la BD tras un cambio de versión se guarda un respaldo.
  */
 
@@ -71,24 +71,66 @@ function copyDbWithSidecars(src, dest) {
 }
 
 /**
- * Si la BD aún no existe en userData, copia la más reciente encontrada en
- * ubicaciones antiguas. Devuelve la ruta de origen copiada o null.
+ * Cuenta las cotizaciones de una BD (0 si no se puede leer o no tiene la tabla).
  */
-function migrateLegacyDb(app, targetPath) {
-  if (fs.existsSync(targetPath)) return null;
+function countCotizaciones(sqlite3, file) {
+  return new Promise(resolve => {
+    const db = new sqlite3.Database(file, sqlite3.OPEN_READONLY, err => {
+      if (err) return resolve(0);
+      db.get('SELECT COUNT(*) AS n FROM Cotizaciones', (err2, row) => {
+        db.close(() => resolve(err2 || !row ? 0 : row.n));
+      });
+    });
+  });
+}
 
-  const found = legacyCandidates(app)
-    .filter(p => path.resolve(p) !== path.resolve(targetPath))
-    .filter(isUsableDb)
-    .map(p => ({ p, mtime: fs.statSync(p).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime);
+/**
+ * Copia a userData la BD de una versión anterior (la más reciente que tenga
+ * cotizaciones) si en userData todavía no hay datos. Solo se intenta una vez
+ * por instalación (archivo marcador), para nunca pisar datos que el usuario
+ * haya borrado a propósito después. Devuelve la ruta copiada o null.
+ *
+ * También cubre el caso en que ya exista una BD vacía en userData (por
+ * ejemplo, creada al abrir la app en modo desarrollo): se respalda y se
+ * reemplaza por la BD antigua con datos.
+ */
+async function migrateLegacyDb(app, sqlite3, targetPath) {
+  const userData = app.getPath('userData');
+  const marker = path.join(userData, 'legacy-db-migrated.txt');
+  if (fs.existsSync(marker)) return null;
 
-  if (found.length === 0) return null;
+  const targetHasData = isUsableDb(targetPath) &&
+    (await countCotizaciones(sqlite3, targetPath)) > 0;
 
-  const source = found[0].p;
-  copyDbWithSidecars(source, targetPath);
-  console.log(`✓ Base de datos migrada (copiada) desde ${source} a ${targetPath}`);
-  return source;
+  let copied = null;
+  if (!targetHasData) {
+    const found = [];
+    for (const p of legacyCandidates(app)) {
+      if (path.resolve(p) === path.resolve(targetPath) || !isUsableDb(p)) continue;
+      const n = await countCotizaciones(sqlite3, p);
+      if (n > 0) found.push({ p, n, mtime: fs.statSync(p).mtimeMs });
+    }
+    found.sort((a, b) => b.mtime - a.mtime);
+
+    if (found.length > 0) {
+      const source = found[0].p;
+      if (fs.existsSync(targetPath)) {
+        const backupDir = path.join(userData, 'backups');
+        fs.mkdirSync(backupDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        copyDbWithSidecars(targetPath, path.join(backupDir, `cotizaciones_productos_vacia_${stamp}.db`));
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          fs.rmSync(targetPath + suffix, { force: true });
+        }
+      }
+      copyDbWithSidecars(source, targetPath);
+      console.log(`✓ Base de datos migrada (copiada) desde ${source} a ${targetPath} (${found[0].n} cotizaciones)`);
+      copied = source;
+    }
+  }
+
+  fs.writeFileSync(marker, `${new Date().toISOString()} ${copied ? `copiada desde ${copied}` : (targetHasData ? 'userData ya tenía datos; no se copió nada' : 'no se encontró BD antigua con datos')}\n`);
+  return copied;
 }
 
 /**
@@ -133,14 +175,16 @@ function backupOnVersionChange(app, dbPath) {
 
 /**
  * Devuelve la ruta definitiva de la BD, migrando y respaldando si aplica.
+ * @param {Electron.App} app
+ * @param {typeof import('sqlite3')} sqlite3
  */
-function resolveDatabasePath(app) {
+async function resolveDatabasePath(app, sqlite3) {
   const userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });
   const dbPath = path.join(userData, DB_FILENAME);
 
   try {
-    migrateLegacyDb(app, dbPath);
+    await migrateLegacyDb(app, sqlite3, dbPath);
   } catch (err) {
     console.error('Error migrando la BD antigua:', err);
   }
