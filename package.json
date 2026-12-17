@@ -15,12 +15,17 @@
     "clean": "rimraf out",
     "make-safe": "npm run clean && taskkill /f /im node.exe /im electron.exe 2>nul || true && npm run make",
     "package-timeout": "timeout /t 600 npm run package-simple || echo 'Timeout alcanzado'",
-    "package-simple": "electron-forge package --platform=win32 --arch=x64"
+    "package-simple": "electron-forge package --platform=win32 --arch=x64",
+    "publish": "npm run prebuild && npm run rebuild && electron-forge publish"
   },
   "keywords": [],
   "author": "Naomi Isabel Robles Guzman y Ugalde Téllez Aarón",
   "license": "ISC",
   "description": "Generador de cotizaciones automatizadas con importacion de datos desde Excel",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/naomirobles/cotizador_final.git"
+  },
   "dependencies": {
     "@tailwindcss/cli": "^4.1.11",
     "@tailwindcss/vite": "^4.1.12",
@@ -29,7 +34,8 @@
     "html-pdf-node": "^1.0.8",
     "puppeteer-core": "^24.17.0",
     "sqlite3": "^5.1.7",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.18.5",
+    "update-electron-app": "^3.1.1"
   },
   "devDependencies": {
     "@electron-forge/cli": "^7.8.3",
@@ -46,6 +52,7 @@
     "postcss": "^8.5.6",
     "puppeteer": "^24.17.0",
     "rimraf": "^6.0.1",
-    "tailwindcss": "^4.1.12"
+    "tailwindcss": "^4.1.12",
+    "@electron-forge/publisher-github": "^7.8.3"
   }
 }

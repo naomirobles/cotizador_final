@@ -39,14 +39,30 @@ module.exports = {
   },
   makers: [
     {
+      // IMPORTANTE: no cambiar 'name' ni el "name" de package.json; de ellos
+      // depende la carpeta de datos (userData) donde vive la base de datos.
       name: '@electron-forge/maker-squirrel',
       config: {
-        name: 'cotizador'
+        name: 'cotizador',
+        setupIcon: './assets/icon.ico'
       }
     },
     {
       name: '@electron-forge/maker-zip',
       platforms: ['win32']
+    }
+  ],
+  publishers: [
+    {
+      // Publica el instalador en GitHub Releases; la app instalada descarga
+      // las actualizaciones desde ahí (vía update.electronjs.org).
+      // Requiere la variable de entorno GITHUB_TOKEN al ejecutar `npm run publish`.
+      name: '@electron-forge/publisher-github',
+      config: {
+        repository: { owner: 'naomirobles', name: 'cotizador_final' },
+        prerelease: false,
+        draft: true
+      }
     }
   ],
   plugins: [

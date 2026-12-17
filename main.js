@@ -2,6 +2,31 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
+// Eventos del instalador Squirrel (Windows): crear/quitar accesos directos y salir
+const isSquirrelEvent = require('electron-squirrel-startup');
+if (isSquirrelEvent) {
+  app.quit();
+}
+
+// Una sola instancia: evita que dos ventanas escriban a la vez en la misma BD.
+// Si ya hay una abierta, esta nueva se cierra y la existente pasa al frente.
+const hasSingleInstanceLock = isSquirrelEvent || app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+// Base de datos persistente (fuera de la carpeta de la versión instalada)
+const { resolveDatabasePath } = require('./src/main/database/db-location');
+const { runMigrations } = require('./src/main/database/schema');
+
 // SQLITE 
 const sqlite3 = require('sqlite3').verbose();
 
@@ -42,7 +67,7 @@ let productoRepo;
 let productoService;
 let pdfService;
 let excelService;
-const db = new sqlite3.Database('cotizaciones_productos.db');
+let db;
 
 // =============== INICIALIZACIÓN ===============
 function createWindow() {
@@ -54,7 +79,7 @@ function createWindow() {
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js')
     },
-    icon:'assets/icon.png',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     show: false
   });
 
@@ -69,81 +94,57 @@ function createWindow() {
   }
 }
 
-db.serialize(() => {
-  db.run(`
-    CREATE TABLE IF NOT EXISTS Cotizaciones (
-      id_cotizacion INTEGER PRIMARY KEY AUTOINCREMENT,
-      empresa TEXT NOT NULL,
-      fecha TEXT NOT NULL,
-      nombre_contacto TEXT NOT NULL,
-      telefono TEXT NOT NULL,
-      email TEXT NOT NULL,
-      proyecto_servicio TEXT NOT NULL,
-      ordenar TEXT DEFAULT ('id_desc'),
-      terminos_condiciones TEXT DEFAULT ('El tiempo de entrega es de 2 días hábiles contados a partir de la autorización correspondiente y de la recepción del anticipo correspondiente.
-                La forma de pago es 50% de anticipo y 50% contra entrega del material terminado')
-    )`);
-      
-  db.run(`
-    CREATE TABLE IF NOT EXISTS Productos(
-      id_producto INTEGER PRIMARY KEY AUTOINCREMENT,
-      id_cotizacion INTEGER NOT NULL,
-      nombre_producto TEXT NOT NULL,
-      precio_unitario REAL NOT NULL, 
-      concepto TEXT NOT NULL,
-      unidades INTEGER NOT NULL,
-      imagen TEXT,
-      orden INTEGER DEFAULT 0,
-      FOREIGN KEY(id_cotizacion) REFERENCES Cotizaciones(id_cotizacion)
-    )`);
-  
-  // ============ CREAR ÍNDICES PARA MEJORAR RENDIMIENTO ============
-  console.log('Creando índices de base de datos...');
-  
-  // Índice en fecha (ordenamiento más común)
-  db.run(`CREATE INDEX IF NOT EXISTS idx_cotizaciones_fecha 
-          ON Cotizaciones(fecha DESC)`, (err) => {
-    if (err) {
-      console.error('Error creando índice fecha:', err);
-    } else {
-      console.log('✓ Índice en fecha creado');
-    }
+function openDatabase(dbPath) {
+  return new Promise((resolve, reject) => {
+    const database = new sqlite3.Database(dbPath, err => {
+      if (err) return reject(err);
+      // Si la BD está ocupada un instante, esperar hasta 5 s en vez de fallar
+      database.configure('busyTimeout', 5000);
+      resolve(database);
+    });
   });
-  
-  // Índice en empresa (búsquedas frecuentes)
-  db.run(`CREATE INDEX IF NOT EXISTS idx_cotizaciones_empresa 
-          ON Cotizaciones(empresa)`, (err) => {
-    if (err) {
-      console.error('Error creando índice empresa:', err);
-    } else {
-      console.log('✓ Índice en empresa creado');
-    }
-  });
-  
-  // Índice en proyecto_servicio (búsquedas)
-  db.run(`CREATE INDEX IF NOT EXISTS idx_cotizaciones_proyecto 
-          ON Cotizaciones(proyecto_servicio)`, (err) => {
-    if (err) {
-      console.error('Error creando índice proyecto:', err);
-    } else {
-      console.log('✓ Índice en proyecto creado');
-    }
-  });
-  
-  // Índice en id_cotizacion de productos (JOIN frecuente)
-  db.run(`CREATE INDEX IF NOT EXISTS idx_productos_cotizacion 
-          ON Productos(id_cotizacion)`, (err) => {
-    if (err) {
-      console.error('Error creando índice productos:', err);
-    } else {
-      console.log('✓ Índice en productos creado');
-    }
-  });
-  
-  console.log('✓ Índices de base de datos configurados');
-});
+}
+
+// =============== ACTUALIZACIONES AUTOMÁTICAS ===============
+function setupAutoUpdates() {
+  // Solo en la app instalada de Windows/macOS (no en desarrollo)
+  if (!app.isPackaged || process.platform === 'linux') return;
+  try {
+    const { updateElectronApp, UpdateSourceType } = require('update-electron-app');
+    updateElectronApp({
+      updateSource: {
+        type: UpdateSourceType.ElectronPublicUpdateService,
+        repo: 'naomirobles/cotizador_final'
+      },
+      updateInterval: '1 hour',
+      notifyUser: true
+    });
+  } catch (error) {
+    console.warn('No se pudo iniciar el actualizador:', error.message);
+  }
+}
 
 app.whenReady().then(async () => {
+  if (isSquirrelEvent || !hasSingleInstanceLock) return;
+
+  // ============ BASE DE DATOS ============
+  // Se ubica en userData; si existe una BD de una versión anterior se COPIA
+  // (el original no se borra) y se guarda un respaldo al cambiar de versión.
+  try {
+    const dbPath = resolveDatabasePath(app);
+    console.log('Base de datos:', dbPath);
+    db = await openDatabase(dbPath);
+    await runMigrations(db);
+  } catch (error) {
+    console.error('Error al inicializar la base de datos:', error);
+    dialog.showErrorBox(
+      'Error de base de datos',
+      `No se pudo abrir la base de datos. Sus datos no fueron modificados.\n\n${error.message}`
+    );
+    app.quit();
+    return;
+  }
+
   // ============ INICIALIZAR MÓDULOS REFACTORIZADOS ============
   
   // Repositorios
@@ -184,6 +185,13 @@ app.whenReady().then(async () => {
   
   // Crear ventana
   createWindow();
+
+  // Buscar actualizaciones remotas
+  setupAutoUpdates();
+});
+
+app.on('will-quit', () => {
+  if (db) db.close();
 });
 
 app.on('window-all-closed', () => {
