@@ -1,5 +1,5 @@
 /**
- * Módulo para generación de PDFs con Puppeteer
+ * Módulo para generación de PDFs (HTML + opciones de impresión de Electron)
  * Maneja la creación de HTML, estilos y configuración del PDF
  */
 
@@ -9,32 +9,25 @@ const path = require('path');
 // =============== CONFIGURACIÓN DEL PDF =====================
 
 /**
- * Opciones de configuración para Puppeteer PDF
+ * Opciones para webContents.printToPDF de Electron.
+ * Electron usa el mismo motor de impresión de Chromium que Puppeteer, así que
+ * el resultado es idéntico sin tener que incluir un Chromium aparte.
+ * Tamaños en pulgadas (96 px = 1 in). La página es el mismo A4 que generaba
+ * Puppeteer (595.92 x 841.92 pt).
  */
+const PX = 96;
 const PDF_CONFIG = {
-    format: 'A4',
+    pageSize: { width: 595.92 / 72, height: 841.92 / 72 },
     printBackground: true,
     preferCSSPageSize: false,
-    margin: {
-        top: '114px',
-        right: '0mm',
-        bottom: '70px',
-        left: '0mm'
+    margins: {
+        top: 114 / PX,
+        right: 0,
+        bottom: 70 / PX,
+        left: 0
     },
     displayHeaderFooter: true
 };
-
-/**
- * Argumentos para lanzar el navegador Puppeteer
- */
-const BROWSER_ARGS = [
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-gpu',
-    '--disable-extensions',
-    '--no-first-run'
-];
 
 // =============== TEMPLATES HTML =====================
 
@@ -421,7 +414,7 @@ function generarHTMLCotizacion(datos, formatearFechaEspanol, getImagenBase64, fo
  * Obtiene las opciones completas para generar el PDF
  * @param {string} headerImageBase64 - Imagen del header en formato base64
  * @param {string} footerImageBase64 - Imagen del footer en formato base64
- * @returns {Object} Opciones de configuración para Puppeteer
+ * @returns {Object} Opciones para webContents.printToPDF
  */
 function obtenerOpcionesPDF(headerImageBase64, footerImageBase64) {
     return {
@@ -431,91 +424,13 @@ function obtenerOpcionesPDF(headerImageBase64, footerImageBase64) {
     };
 }
 
-// =============== UTILIDADES CHROMIUM =====================
-
-/**
- * Busca recursivamente el ejecutable de Chrome en un directorio
- * @param {string} basePath - Directorio base para buscar
- * @returns {string|null} Ruta al ejecutable o null si no se encuentra
- */
-function findChromeExecutable(basePath) {
-    try {
-        if (!fs.existsSync(basePath)) {
-            return null;
-        }
-        
-        console.log('Buscando Chromium en:', basePath);
-        
-        const findChrome = (dir) => {
-            const items = fs.readdirSync(dir, { withFileTypes: true });
-            
-            for (const item of items) {
-                const fullPath = path.join(dir, item.name);
-                
-                if (item.isDirectory()) {
-                    const found = findChrome(fullPath);
-                    if (found) return found;
-                } else if (item.name === 'chrome.exe') {
-                    return fullPath;
-                }
-            }
-            return null;
-        };
-        
-        return findChrome(basePath);
-    } catch (error) {
-        console.log('Error buscando en:', basePath, error.message);
-        return null;
-    }
-}
-
-/**
- * Obtiene la ruta de Chromium en aplicación empaquetada
- * @param {string} resourcesPath - Ruta a los recursos de la aplicación
- * @returns {string} Ruta al ejecutable
- * @throws {Error} Si no se encuentra Chromium
- */
-function getChromiumPathPackaged(resourcesPath) {
-    const possiblePaths = [
-        path.join(resourcesPath, 'node_modules', 'puppeteer', '.local-chromium'),
-        path.join(resourcesPath, '.local-chromium'),
-        path.join(resourcesPath, 'chromium'),
-        path.join(resourcesPath, 'app', 'node_modules', 'puppeteer', '.local-chromium')
-    ];
-    
-    for (const basePath of possiblePaths) {
-        const chromePath = findChromeExecutable(basePath);
-        if (chromePath) {
-            console.log('Chrome ejecutable encontrado:', chromePath);
-            return chromePath;
-        }
-    }
-    
-    throw new Error('No se encontró Chromium en la aplicación empaquetada');
-}
-
-/**
- * Obtiene la ruta de Chromium en desarrollo
- * @returns {string} Ruta al ejecutable
- */
-function getChromiumPathDevelopment() {
-    const puppeteer = require('puppeteer');
-    return puppeteer.executablePath();
-}
-
 // =============== EXPORTS =====================
 
 module.exports = {
     // Configuración
     PDF_CONFIG,
-    BROWSER_ARGS,
     
     // Generadores de HTML
     generarHTMLCotizacion,
-    obtenerOpcionesPDF,
-    
-    // Utilidades Chromium
-    getChromiumPathPackaged,
-    getChromiumPathDevelopment,
-    findChromeExecutable
+    obtenerOpcionesPDF
 };
